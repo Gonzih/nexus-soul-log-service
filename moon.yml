@@ -1,0 +1,71 @@
+# https://moonrepo.dev/docs/config/project
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+type: 'application'
+language: 'typescript'
+stack: 'backend'
+platform: 'node'
+
+project:
+  name: 'soul-log-service'
+  description: 'Unified event logging for all services via Kafka'
+  channel: '#amai-infra'
+  maintainers: ['@amai-labs']
+
+tags:
+  - 'typescript'
+  - 'service'
+  - 'logging'
+  - 'kafka'
+  - 'port-8086'
+
+fileGroups:
+  sources:
+    - 'src/**/*.ts'
+  tests:
+    - 'tests/**/*.ts'
+  configs:
+    - 'package.json'
+    - 'tsconfig.json'
+    - 'docker-compose.kafka.yml'
+
+tasks:
+  build:
+    command: 'npx tsc --noEmit'
+    inputs:
+      - '@group(sources)'
+      - '@group(configs)'
+
+  test:
+    command: 'npm test'
+    inputs:
+      - '@group(sources)'
+      - '@group(tests)'
+      - '@group(configs)'
+
+  lint:
+    command: 'npx tsc --noEmit'
+    inputs:
+      - '@group(sources)'
+      - '@group(configs)'
+
+  dev:
+    command: 'npx tsx src/index.ts'
+    local: true
+    options:
+      persistent: true
+
+  kafka:
+    command: 'docker compose -f docker-compose.kafka.yml up -d'
+    local: true
+
+  kafka-stop:
+    command: 'docker compose -f docker-compose.kafka.yml down'
+    local: true
+
+  docker:
+    command: 'docker build -t amai/soul-log-service .'
+    inputs:
+      - 'Dockerfile'
+      - '@group(sources)'
+      - '@group(configs)'
