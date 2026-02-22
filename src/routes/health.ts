@@ -11,9 +11,9 @@ export function healthRouter(
 ): Router {
   const router = Router();
 
-  router.get("/health", (_req, res) => {
+  router.get("/health", async (_req, res) => {
     const uptimeSecs = Math.floor((Date.now() - startTime) / 1000);
-    const topics = storage.listTopicNames();
+    const topics = await storage.listTopicNames();
     res.json({
       success: true,
       data: {

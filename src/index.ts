@@ -1,5 +1,7 @@
 import express from "express";
 import { loadConfig } from "./config.js";
+import { initDb } from "./db.js";
+import { runMigrations } from "./migrate.js";
 import { EventStorage } from "./storage.js";
 import { KafkaManager } from "./kafka.js";
 import { healthRouter } from "./routes/health.js";
@@ -10,7 +12,8 @@ import { topicsRouter } from "./routes/topics.js";
 import { openApiSpec } from "./openapi.js";
 
 const config = loadConfig();
-const storage = new EventStorage(config);
+const sql = initDb(config);
+const storage = new EventStorage();
 const kafka = new KafkaManager(config);
 const startTime = Date.now();
 
@@ -28,6 +31,9 @@ app.get("/openapi.json", (_req, res) => {
 });
 
 async function start() {
+  // Initialize database schema
+  await runMigrations(sql);
+
   // Try to connect to Kafka (non-blocking — runs in local-only mode if unavailable)
   const kafkaConnected = await kafka.connect();
   if (kafkaConnected) {

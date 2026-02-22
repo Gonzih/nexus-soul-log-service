@@ -1,179 +1,151 @@
-import fs from "fs";
-import path from "path";
-import type { Config } from "./config.js";
-import { eventsDir, topicDir } from "./config.js";
+import db from "./db.js";
 import type { SoullogEvent, QueryRequest, TopicStats } from "./types.js";
 
 export class EventStorage {
-  constructor(private config: Config) {}
-
-  append(event: SoullogEvent): void {
-    const dir = topicDir(this.config, event.topic);
-    fs.mkdirSync(dir, { recursive: true });
-
-    const date = event.timestamp.slice(0, 10); // YYYY-MM-DD
-    const filePath = path.join(dir, `${date}.jsonl`);
-    fs.appendFileSync(filePath, JSON.stringify(event) + "\n");
+  async append(event: SoullogEvent): Promise<void> {
+    await db()`
+      INSERT INTO soullog.events (id, service, topic, event_type, timestamp,
+        identity_id, session_id, jail_id, payload, metadata)
+      VALUES (${event.id}, ${event.service}, ${event.topic}, ${event.eventType},
+        ${event.timestamp}, ${event.identityId ?? null}, ${event.sessionId ?? null},
+        ${event.jailId ?? null}, ${JSON.stringify(event.payload)},
+        ${JSON.stringify(event.metadata)})
+    `;
   }
 
-  appendBatch(events: SoullogEvent[]): void {
-    // Group by topic+date for efficient writes
-    const groups = new Map<string, SoullogEvent[]>();
-    for (const event of events) {
-      const date = event.timestamp.slice(0, 10);
-      const key = `${event.topic}::${date}`;
-      const list = groups.get(key) || [];
-      list.push(event);
-      groups.set(key, list);
-    }
+  async appendBatch(events: SoullogEvent[]): Promise<void> {
+    if (events.length === 0) return;
+    const values = events.map((e) => ({
+      id: e.id,
+      service: e.service,
+      topic: e.topic,
+      event_type: e.eventType,
+      timestamp: e.timestamp,
+      identity_id: e.identityId ?? null,
+      session_id: e.sessionId ?? null,
+      jail_id: e.jailId ?? null,
+      payload: JSON.stringify(e.payload),
+      metadata: JSON.stringify(e.metadata),
+    }));
 
-    for (const [key, batch] of groups) {
-      const [topic, date] = key.split("::");
-      const dir = topicDir(this.config, topic);
-      fs.mkdirSync(dir, { recursive: true });
-      const filePath = path.join(dir, `${date}.jsonl`);
-      const lines = batch.map((e) => JSON.stringify(e)).join("\n") + "\n";
-      fs.appendFileSync(filePath, lines);
-    }
+    await db()`
+      INSERT INTO soullog.events ${db()(values)}
+    `;
   }
 
-  query(req: QueryRequest): SoullogEvent[] {
-    const baseDir = eventsDir(this.config);
-    if (!fs.existsSync(baseDir)) return [];
+  async query(req: QueryRequest): Promise<SoullogEvent[]> {
+    const conditions: string[] = ["1=1"];
+    const params: unknown[] = [];
+    let paramIdx = 1;
 
-    const topics = req.topics || this.listTopicNames();
-    let events: SoullogEvent[] = [];
-
-    for (const topic of topics) {
-      const dir = topicDir(this.config, topic);
-      if (!fs.existsSync(dir)) continue;
-
-      const files = fs
-        .readdirSync(dir)
-        .filter((f) => f.endsWith(".jsonl"))
-        .sort();
-
-      for (const file of files) {
-        // Date range filter on filename
-        const fileDate = file.replace(".jsonl", "");
-        if (req.from && fileDate < req.from.slice(0, 10)) continue;
-        if (req.to && fileDate > req.to.slice(0, 10)) continue;
-
-        const content = fs.readFileSync(path.join(dir, file), "utf-8");
-        for (const line of content.split("\n")) {
-          if (!line.trim()) continue;
-          try {
-            const event: SoullogEvent = JSON.parse(line);
-            if (this.matchesFilters(event, req)) {
-              events.push(event);
-            }
-          } catch {
-            // Skip malformed lines
-          }
-        }
-      }
+    if (req.topics && req.topics.length > 0) {
+      conditions.push(`topic = ANY($${paramIdx})`);
+      params.push(req.topics);
+      paramIdx++;
+    }
+    if (req.identityId) {
+      conditions.push(`identity_id = $${paramIdx}`);
+      params.push(req.identityId);
+      paramIdx++;
+    }
+    if (req.sessionId) {
+      conditions.push(`session_id = $${paramIdx}`);
+      params.push(req.sessionId);
+      paramIdx++;
+    }
+    if (req.jailId) {
+      conditions.push(`jail_id = $${paramIdx}`);
+      params.push(req.jailId);
+      paramIdx++;
+    }
+    if (req.eventType) {
+      conditions.push(`event_type = $${paramIdx}`);
+      params.push(req.eventType);
+      paramIdx++;
+    }
+    if (req.from) {
+      conditions.push(`timestamp >= $${paramIdx}`);
+      params.push(req.from);
+      paramIdx++;
+    }
+    if (req.to) {
+      conditions.push(`timestamp <= $${paramIdx}`);
+      params.push(req.to);
+      paramIdx++;
     }
 
-    // Sort by timestamp
-    events.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    const where = conditions.join(" AND ");
+    const offset = req.offset ?? 0;
+    const limit = req.limit ?? 100;
 
-    // Apply offset + limit
-    return events.slice(req.offset || 0, (req.offset || 0) + (req.limit || 100));
+    const rows = await db().unsafe(
+      `SELECT * FROM soullog.events WHERE ${where} ORDER BY timestamp OFFSET $${paramIdx} LIMIT $${paramIdx + 1}`,
+      [...params, offset, limit],
+    );
+
+    return rows.map(toEvent);
   }
 
-  queryByIdentityCost(identityId: string): {
+  async queryByIdentityCost(identityId: string): Promise<{
     totalCostUsd: number;
     totalRequests: number;
-  } {
-    const costEvents = this.query({
-      topics: ["soullog.jail.cost", "soullog.shepherd.cost"],
-      identityId,
-      limit: 10000,
-      offset: 0,
-    });
-
-    let totalCostUsd = 0;
-    let totalRequests = 0;
-    for (const event of costEvents) {
-      const payload = event.payload as Record<string, unknown>;
-      if (typeof payload?.cost_usd === "number") {
-        totalCostUsd += payload.cost_usd;
-        totalRequests += 1;
-      }
-    }
-    return { totalCostUsd, totalRequests };
+  }> {
+    const [row] = await db()`
+      SELECT
+        COALESCE(SUM((payload->>'cost_usd')::numeric), 0)::float AS total_cost_usd,
+        COUNT(*)::int AS total_requests
+      FROM soullog.events
+      WHERE identity_id = ${identityId}
+        AND topic = ANY(${["soullog.jail.cost", "soullog.shepherd.cost"]})
+        AND payload->>'cost_usd' IS NOT NULL
+    `;
+    return {
+      totalCostUsd: row.totalCostUsd as number,
+      totalRequests: row.totalRequests as number,
+    };
   }
 
-  topicStats(topic: string): TopicStats {
-    const dir = topicDir(this.config, topic);
-    if (!fs.existsSync(dir)) {
-      return { topic, messageCount: 0, oldestTimestamp: null, newestTimestamp: null };
-    }
-
-    const files = fs
-      .readdirSync(dir)
-      .filter((f) => f.endsWith(".jsonl"))
-      .sort();
-
-    let messageCount = 0;
-    let oldestTimestamp: string | null = null;
-    let newestTimestamp: string | null = null;
-
-    for (const file of files) {
-      const content = fs.readFileSync(path.join(dir, file), "utf-8");
-      for (const line of content.split("\n")) {
-        if (!line.trim()) continue;
-        messageCount++;
-        try {
-          const event: SoullogEvent = JSON.parse(line);
-          if (!oldestTimestamp || event.timestamp < oldestTimestamp) {
-            oldestTimestamp = event.timestamp;
-          }
-          if (!newestTimestamp || event.timestamp > newestTimestamp) {
-            newestTimestamp = event.timestamp;
-          }
-        } catch {
-          // Skip
-        }
-      }
-    }
-
-    return { topic, messageCount, oldestTimestamp, newestTimestamp };
+  async topicStats(topic: string): Promise<TopicStats> {
+    const [row] = await db()`
+      SELECT
+        COUNT(*)::int AS message_count,
+        MIN(timestamp) AS oldest_timestamp,
+        MAX(timestamp) AS newest_timestamp
+      FROM soullog.events
+      WHERE topic = ${topic}
+    `;
+    return {
+      topic,
+      messageCount: row.messageCount as number,
+      oldestTimestamp: row.oldestTimestamp ? toIso(row.oldestTimestamp) : null,
+      newestTimestamp: row.newestTimestamp ? toIso(row.newestTimestamp) : null,
+    };
   }
 
-  listTopicNames(): string[] {
-    const baseDir = eventsDir(this.config);
-    if (!fs.existsSync(baseDir)) return [];
-    return this.scanTopicDirs(baseDir, "");
+  async listTopicNames(): Promise<string[]> {
+    const rows = await db()`
+      SELECT DISTINCT topic FROM soullog.events ORDER BY topic
+    `;
+    return rows.map((r) => r.topic as string);
   }
+}
 
-  private scanTopicDirs(dir: string, prefix: string): string[] {
-    const topics: string[] = [];
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        const subPrefix = prefix ? `${prefix}.${entry.name}` : entry.name;
-        // Check if this dir has .jsonl files
-        const subDir = path.join(dir, entry.name);
-        const hasFiles = fs
-          .readdirSync(subDir)
-          .some((f) => f.endsWith(".jsonl"));
-        if (hasFiles) {
-          topics.push(subPrefix);
-        }
-        // Recurse
-        topics.push(...this.scanTopicDirs(subDir, subPrefix));
-      }
-    }
-    return topics;
-  }
+function toEvent(row: Record<string, unknown>): SoullogEvent {
+  return {
+    id: row.id as string,
+    service: row.service as string,
+    topic: row.topic as string,
+    eventType: row.eventType as string,
+    timestamp: toIso(row.timestamp),
+    identityId: (row.identityId as string) ?? undefined,
+    sessionId: (row.sessionId as string) ?? undefined,
+    jailId: (row.jailId as string) ?? undefined,
+    payload: row.payload,
+    metadata: (row.metadata as SoullogEvent["metadata"]) ?? { version: "1.0" },
+  };
+}
 
-  private matchesFilters(event: SoullogEvent, req: QueryRequest): boolean {
-    if (req.identityId && event.identityId !== req.identityId) return false;
-    if (req.sessionId && event.sessionId !== req.sessionId) return false;
-    if (req.jailId && event.jailId !== req.jailId) return false;
-    if (req.eventType && event.eventType !== req.eventType) return false;
-    if (req.from && event.timestamp < req.from) return false;
-    if (req.to && event.timestamp > req.to) return false;
-    return true;
-  }
+function toIso(v: unknown): string {
+  if (v instanceof Date) return v.toISOString();
+  return String(v);
 }

@@ -22,8 +22,8 @@ export function streamRouter(storage: EventStorage): Router {
 
     let lastTimestamp = new Date().toISOString();
 
-    const interval = setInterval(() => {
-      const events = storage.query({
+    const interval = setInterval(async () => {
+      const events = await storage.query({
         topics: topic ? [topic] : undefined,
         identityId,
         sessionId,
@@ -54,8 +54,8 @@ export function streamRouter(storage: EventStorage): Router {
 
     let lastTimestamp = new Date().toISOString();
 
-    const interval = setInterval(() => {
-      const events = storage.query({
+    const interval = setInterval(async () => {
+      const events = await storage.query({
         topics: [topic],
         from: lastTimestamp,
         limit: 100,

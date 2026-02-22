@@ -19,7 +19,7 @@ export function ingestRouter(
     const event = parsed.data;
 
     // Store locally
-    storage.append(event);
+    await storage.append(event);
 
     // Forward to Kafka (async, best-effort)
     kafka.send(event).catch(() => {});
@@ -37,7 +37,7 @@ export function ingestRouter(
     const { events } = parsed.data;
 
     // Store locally
-    storage.appendBatch(events);
+    await storage.appendBatch(events);
 
     // Forward to Kafka (async, best-effort)
     kafka.sendBatch(events).catch(() => {});

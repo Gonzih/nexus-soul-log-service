@@ -15,7 +15,7 @@ export function topicsRouter(
   const router = Router();
 
   router.get("/topics", async (_req, res) => {
-    const localTopics = storage.listTopicNames();
+    const localTopics = await storage.listTopicNames();
     const kafkaTopics = await kafka.listTopics();
     const all = [...new Set([...localTopics, ...kafkaTopics])].sort();
     res.json(ok({ topics: all, count: all.length }));
@@ -35,9 +35,9 @@ export function topicsRouter(
     res.status(201).json(ok({ topic, created }));
   });
 
-  router.get("/topics/:topic/stats", (req, res) => {
+  router.get("/topics/:topic/stats", async (req, res) => {
     const topic = param(req, "topic");
-    const stats = storage.topicStats(topic);
+    const stats = await storage.topicStats(topic);
     res.json(ok(stats));
   });
 

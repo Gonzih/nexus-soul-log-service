@@ -5,6 +5,7 @@ export interface Config {
   host: string;
   kafkaBrokers: string[];
   kafkaClientId: string;
+  databaseUrl: string;
   dataDir: string;
   logLevel: string;
   retentionDays: number;
@@ -18,6 +19,7 @@ export function loadConfig(): Config {
     host: process.env.HOST || "0.0.0.0",
     kafkaBrokers: brokersStr.split(",").map((b) => b.trim()),
     kafkaClientId: process.env.KAFKA_CLIENT_ID || "soullog",
+    databaseUrl: process.env.DATABASE_URL || "postgres://amai_admin:dev-password@localhost:5432/amai",
     dataDir: process.env.DATA_DIR || "./data",
     logLevel: process.env.LOG_LEVEL || "info",
     retentionDays: parseInt(process.env.RETENTION_DAYS || "30", 10),
