@@ -35,7 +35,7 @@ export async function runMigrations(sql: postgres.Sql): Promise<void> {
     const sqlText = fs.readFileSync(path.join(migrationsDir, file), "utf-8");
     await sql.begin(async (tx) => {
       await tx.unsafe(sqlText);
-      await tx`INSERT INTO ${sql(SCHEMA)}._migrations (version, name) VALUES (${version}, ${file})`;
+      await tx.unsafe(`INSERT INTO ${SCHEMA}._migrations (version, name) VALUES ($1, $2)`, [version, file]);
     });
     console.log(`[migrate] Applied ${SCHEMA}/${file}`);
   }
